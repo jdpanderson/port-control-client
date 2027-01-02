@@ -24,7 +24,9 @@ use device::Service;
 use url::Url;
 
 /// Gateway error codes for AddPortMapping.
+const ACTION_NOT_AUTHORIZED: u16 = 606;
 const CONFLICT_IN_MAPPING_ENTRY: u16 = 718;
+const SAME_PORT_VALUES_REQUIRED: u16 = 724;
 const ONLY_PERMANENT_LEASES_SUPPORTED: u16 = 725;
 /// How many other external ports to try when the port is taken.
 const CONFLICT_TRIES: usize = 3;
@@ -52,17 +54,28 @@ pub(crate) struct Lease {
     lease_secs: u32,
 }
 
-/// Finds a gateway and asks it for a new mapping of `local_port`.
+/// Finds a gateway and asks it for a new mapping of `local_port`, if
+/// possible at `external_port`.
 pub(crate) async fn map(
     search: &Search,
     protocol: Protocol,
     local_port: u16,
+    external_port: u16,
     lifetime: u32,
     description: &str,
 ) -> Result<Lease> {
     let mut last = Failure::NoUpnpGateway;
     for location in ssdp::search(search.dest, search.gateway, search.wait).await? {
-        match map_with(&location, protocol, local_port, lifetime, description).await {
+        match map_with(
+            &location,
+            protocol,
+            local_port,
+            external_port,
+            lifetime,
+            description,
+        )
+        .await
+        {
             Ok(lease) => return Ok(lease),
             Err(e) => {
                 debug!(%location, "UPnP gateway: {e}");
@@ -118,6 +131,7 @@ async fn map_with(
     location: &Url,
     protocol: Protocol,
     local_port: u16,
+    external_port: u16,
     lifetime: u32,
     description: &str,
 ) -> Result<Lease> {
@@ -134,7 +148,7 @@ async fn map_with(
             local_ip,
             protocol,
             local_port,
-            external: SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, local_port),
+            external: SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, external_port),
             lease_secs: lifetime,
         };
         match map_on(&mut lease, description).await {
@@ -148,12 +162,14 @@ async fn map_with(
     Err(last)
 }
 
-/// Gets the external address, then adds the mapping. Fills in `lease`.
+/// Gets the external address, then adds the mapping, if possible at the
+/// external port in `lease`. Fills in `lease`.
 async fn map_on(lease: &mut Lease, description: &str) -> Result<()> {
     // A gateway may list a WAN connection that is down; it has no address.
     let ip = external_ip(&lease.service).await?;
-    let mut port = lease.local_port;
+    let mut port = lease.external.port();
     let mut conflicts = 0;
+    let mut local_port_tried = port == lease.local_port;
     loop {
         match add(lease, port, description).await {
             Ok(()) => break,
@@ -170,6 +186,17 @@ async fn map_on(lease: &mut Lease, description: &str) -> Result<()> {
             }) if conflicts < CONFLICT_TRIES => {
                 conflicts += 1;
                 port = random_port()?;
+            }
+            // The gateway does not allow this external port, but may allow
+            // the local port. That is the last port to try: a gateway that
+            // needs equal ports refuses every other one.
+            Err(Failure::Refused {
+                code: SAME_PORT_VALUES_REQUIRED | ACTION_NOT_AUTHORIZED,
+                ..
+            }) if !local_port_tried => {
+                local_port_tried = true;
+                conflicts = CONFLICT_TRIES;
+                port = lease.local_port;
             }
             Err(e) => return Err(e),
         }

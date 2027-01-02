@@ -33,16 +33,25 @@ pub(crate) struct Lease {
     pub(crate) epoch: Epoch,
 }
 
-/// Asks `server` for a new mapping of `local_port`.
+/// Asks `server` for a new mapping of `local_port`, and suggests
+/// `external_port`. RFC 6886 suggests the local port by default.
 pub(crate) async fn map(
     server: SocketAddrV4,
     protocol: Protocol,
     local_port: u16,
+    external_port: u16,
     lifetime: u32,
 ) -> Result<Lease> {
     let socket = Socket::connect(server).await?;
-    // RFC 6886 suggests the internal port as the external port.
-    lease(&socket, server, protocol, local_port, local_port, lifetime).await
+    lease(
+        &socket,
+        server,
+        protocol,
+        local_port,
+        external_port,
+        lifetime,
+    )
+    .await
 }
 
 /// Renews `lease`, and asks to keep its external port.

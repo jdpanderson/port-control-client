@@ -546,7 +546,8 @@ async fn acquire(config: &Config, targets: &Targets, nonce: &mut Nonce) -> Resul
                     continue;
                 };
                 let (port, lifetime) = (config.local_port.get(), config.lifetime_secs());
-                nat_pmp::map(server, config.protocol, port, lifetime)
+                let external = config.external_or_local_port();
+                nat_pmp::map(server, config.protocol, port, external, lifetime)
                     .await
                     .map(Lease::NatPmp)
             }
@@ -562,9 +563,17 @@ async fn acquire(config: &Config, targets: &Targets, nonce: &mut Nonce) -> Resul
                 };
                 let (port, lifetime) = (config.local_port.get(), config.lifetime_secs());
                 let description = &config.description;
-                upnp::map(&search, config.protocol, port, lifetime, description)
-                    .await
-                    .map(Lease::Upnp)
+                let external = config.external_or_local_port();
+                upnp::map(
+                    &search,
+                    config.protocol,
+                    port,
+                    external,
+                    lifetime,
+                    description,
+                )
+                .await
+                .map(Lease::Upnp)
             }
             #[cfg(not(all(feature = "pcp", feature = "nat-pmp", feature = "upnp")))]
             _ => Err(Failure::NotBuilt),
@@ -616,6 +625,7 @@ async fn pcp_map(
         nonce,
         config.protocol,
         port,
+        config.external_port.map_or(0, |port| port.get()),
         lifetime,
         targets.pcp_wait,
     )

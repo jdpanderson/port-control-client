@@ -244,6 +244,10 @@ pub(crate) struct IgdOptions {
     pub(crate) permanent_only: bool,
     /// External ports that another host has (error 718).
     pub(crate) taken: Vec<u16>,
+    /// Refuse an external port that is not the local port (error 724).
+    pub(crate) same_port: bool,
+    /// External ports that the gateway does not allow (error 606).
+    pub(crate) denied: Vec<u16>,
     /// Send chunked responses.
     pub(crate) chunked: bool,
     /// Point the search reply at a description that does not exist.
@@ -471,18 +475,24 @@ fn soap(
         }
         "AddPortMapping" => {
             let external_port: u16 = arg("NewExternalPort").parse().unwrap();
+            let internal_port: u16 = arg("NewInternalPort").parse().unwrap();
             let lease: u32 = arg("NewLeaseDuration").parse().unwrap();
+            let taken = options.taken.contains(&external_port);
             calls.push(IgdCall::Add {
                 external_port,
-                internal_port: arg("NewInternalPort").parse().unwrap(),
+                internal_port,
                 client: arg("NewInternalClient"),
                 lease,
             });
             if answers.add_error != 0 {
                 fault(answers.add_error)
+            } else if options.denied.contains(&external_port) {
+                fault(606)
+            } else if options.same_port && external_port != internal_port && !taken {
+                fault(724)
             } else if options.permanent_only && lease != 0 {
                 fault(725)
-            } else if options.taken.contains(&external_port) {
+            } else if taken {
                 fault(718)
             } else {
                 (200, response(name, ""))

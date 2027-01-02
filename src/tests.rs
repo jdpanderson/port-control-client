@@ -1006,3 +1006,164 @@ async fn last_error_for_a_gateway_with_no_external_address() {
             .any(|c| matches!(c, IgdCall::Add { .. }))
     );
 }
+
+/// A configured external port, not the local port.
+const WANTED: u16 = 45000;
+
+fn wanting(port: u16) -> Config {
+    config().external_port(NonZeroU16::new(port).unwrap())
+}
+
+#[tokio::test]
+async fn pcp_and_nat_pmp_suggest_the_configured_port() {
+    for (speaks, method) in [(Speaks::Pcp, Method::Pcp), (Speaks::NatPmp, Method::NatPmp)] {
+        let router = FakePmp::start(speaks).await;
+        let config = wanting(WANTED).methods([method]);
+        let mapping = PortMapping::start_with(config, targets(router.port, no_ssdp().await));
+        let external = SocketAddrV4::new(EXTERNAL_IP, WANTED);
+        assert_eq!(granted(&mapping).await, Mapping { external, method });
+        let seen = router.requests();
+        let suggested = match seen.last() {
+            Some(
+                PmpRequest::PcpMap { suggested_port, .. }
+                | PmpRequest::NatPmpMap { suggested_port, .. },
+            ) => *suggested_port,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(suggested, WANTED, "{method}");
+    }
+}
+
+/// The external port and the lease of each AddPortMapping call.
+fn adds(gateway: &FakeIgd) -> Vec<(u16, u32)> {
+    let calls = gateway.calls();
+    let add = |call| match call {
+        IgdCall::Add {
+            external_port,
+            lease,
+            ..
+        } => Some((external_port, lease)),
+        _ => None,
+    };
+    calls.into_iter().filter_map(add).collect()
+}
+
+/// Asks a UPnP gateway for a mapping, and returns the granted port, or the
+/// causes of the error, and the AddPortMapping calls.
+async fn upnp_attempt(
+    config: Config,
+    options: IgdOptions,
+) -> (
+    Result<u16, Vec<(Option<Method>, ErrorKind)>>,
+    Vec<(u16, u32)>,
+) {
+    let gateway = FakeIgd::start(options).await;
+    let config = config.methods([Method::Upnp]);
+    let mapping = PortMapping::start_with(config, targets(closed_port().await, gateway.ssdp));
+    until("an answer", || {
+        mapping.mapping().is_some() || mapping.last_error().is_some()
+    })
+    .await;
+    let result = match mapping.mapping() {
+        Some(m) => Ok(m.external.port()),
+        None => Err(causes(&mapping)),
+    };
+    (result, adds(&gateway))
+}
+
+#[tokio::test]
+async fn upnp_asks_for_the_configured_port() {
+    let got = upnp_attempt(wanting(WANTED), IgdOptions::default()).await;
+    assert_eq!(got, (Ok(WANTED), vec![(WANTED, 7200)]));
+}
+
+#[tokio::test]
+async fn upnp_tries_the_local_port_when_the_configured_port_is_not_allowed() {
+    let same_port = || IgdOptions {
+        same_port: true,
+        ..IgdOptions::default()
+    };
+    let denied = IgdOptions {
+        denied: vec![WANTED],
+        ..IgdOptions::default()
+    };
+    for options in [same_port(), denied] {
+        let got = upnp_attempt(wanting(WANTED), options).await;
+        assert_eq!(got, (Ok(PORT), vec![(WANTED, 7200), (PORT, 7200)]));
+    }
+    // The fallback can still change to a permanent lease.
+    let options = IgdOptions {
+        permanent_only: true,
+        ..same_port()
+    };
+    let got = upnp_attempt(wanting(WANTED), options).await;
+    let calls = vec![(WANTED, 7200), (PORT, 7200), (PORT, 0)];
+    assert_eq!(got, (Ok(PORT), calls));
+}
+
+#[tokio::test]
+async fn upnp_local_port_fallback_is_the_last_try() {
+    // The local port is taken or not allowed too: no random ports, and no
+    // loop.
+    let taken = IgdOptions {
+        same_port: true,
+        taken: vec![PORT],
+        ..IgdOptions::default()
+    };
+    let denied = IgdOptions {
+        denied: vec![WANTED, PORT],
+        ..IgdOptions::default()
+    };
+    for (options, code) in [(taken, 718), (denied, 606)] {
+        let got = upnp_attempt(wanting(WANTED), options).await;
+        let calls = vec![(WANTED, 7200), (PORT, 7200)];
+        assert_eq!(got, (Err(vec![refused(code)]), calls));
+    }
+}
+
+#[tokio::test]
+async fn upnp_same_port_error_after_a_random_port() {
+    // The configured port is taken, and the gateway refuses the random port.
+    let options = |taken| IgdOptions {
+        same_port: true,
+        taken: vec![taken],
+        ..IgdOptions::default()
+    };
+    let (result, calls) = upnp_attempt(wanting(WANTED), options(WANTED)).await;
+    assert_eq!(result, Ok(PORT));
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!((calls[0].0, calls[2].0), (WANTED, PORT));
+    // The local port was first, so it is not tried again.
+    for config in [config(), wanting(PORT)] {
+        let (result, calls) = upnp_attempt(config, options(PORT)).await;
+        assert_eq!(result, Err(vec![refused(724)]));
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0].0, PORT);
+    }
+}
+
+#[tokio::test]
+async fn upnp_renews_the_granted_port_and_asks_again_for_the_configured_port() {
+    let options = IgdOptions {
+        taken: vec![WANTED],
+        ..IgdOptions::default()
+    };
+    let gateway = FakeIgd::start(options).await;
+    let config = wanting(WANTED)
+        .methods([Method::Upnp])
+        .lifetime(Duration::from_secs(2));
+    let mapping = PortMapping::start_with(config, targets(closed_port().await, gateway.ssdp));
+    let other = granted(&mapping).await.external.port();
+    assert_ne!(other, WANTED);
+    until("a renewal", || adds(&gateway).len() >= 3).await;
+    let ports = || adds(&gateway).iter().map(|a| a.0).collect::<Vec<_>>();
+    assert_eq!(ports()[..3], [WANTED, other, other]);
+    // The next renewal is refused, and the mapping is lost.
+    gateway.refuse(718);
+    until("the new attempt", || {
+        ports()[3..].iter().any(|p| *p != other)
+    })
+    .await;
+    let after = ports()[3..].iter().copied().find(|p| *p != other);
+    assert_eq!(after, Some(WANTED));
+}

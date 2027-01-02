@@ -5,6 +5,11 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `Config::external_port`, the external port to ask the router for. The
+  router may grant another. Without it, the requests do not change.
+
 ## [0.2.2] - 2026-10-07
 
 ### Added
