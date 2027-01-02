@@ -105,16 +105,7 @@ impl Targets {
         match &self.gateway {
             Gateway::System => gateway::default_gateway().map_err(Failure::NoDefaultGateway),
             #[cfg(all(test, any(feature = "pcp", feature = "nat-pmp")))]
-            Gateway::Fixed(gateway) => Ok(*gateway),
-            #[cfg(all(test, feature = "pcp", feature = "nat-pmp", feature = "upnp"))]
-            Gateway::Changing(gateway) => {
-                Ok(gateway.load(std::sync::atomic::Ordering::SeqCst).into())
-            }
-            #[cfg(all(test, feature = "pcp", feature = "nat-pmp", feature = "upnp"))]
-            Gateway::Missing => Err(Failure::NoDefaultGateway(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "no IPv4 default route",
-            ))),
+            fake => fake.address(),
         }
     }
 }
