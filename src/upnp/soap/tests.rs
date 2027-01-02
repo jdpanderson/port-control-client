@@ -49,6 +49,14 @@ fn fault_code() {
 }
 
 #[test]
+fn faults_without_a_code() {
+    for code in ["", "x", "-1", "65536"] {
+        let xml = format!("<UPnPError><errorCode>{code}</errorCode></UPnPError>");
+        assert!(fault(&xml).is_none(), "{code:?}");
+    }
+}
+
+#[test]
 fn temporary_faults() {
     let xml = |code| format!("<UPnPError><errorCode>{code}</errorCode></UPnPError>");
     for (code, want) in [(501, true), (728, true), (606, false), (718, false)] {

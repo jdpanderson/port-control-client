@@ -135,3 +135,13 @@ async fn too_large() {
         "{got:?}"
     );
 }
+
+#[tokio::test]
+async fn a_server_that_does_not_answer() {
+    // The system accepts the connection, but nothing reads the request.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let got = get(&url).await;
+    assert!(matches!(got, Err(Failure::Timeout)), "{got:?}");
+}
