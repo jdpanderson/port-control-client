@@ -65,9 +65,17 @@ To test it on your network: `cargo run --example map -- udp 51820`.
   snapshot, so they always agree.
 - `stop()` releases the mapping and waits up to two seconds. Dropping the
   handle releases it in the background.
+- `Config::external_port` asks the router for an external port. Without
+  it, UPnP and NAT-PMP ask for the local port, and PCP lets the router
+  choose. The router may grant another port, so look at
+  `mapping().external`. Renewals ask for the granted port. After a lost
+  mapping, the task asks for the configured port again. To keep an address
+  after a restart of your program, save the granted port and ask for it.
 - If the external port is in use, UPnP tries other ports. If the gateway
-  only grants permanent UPnP mappings, it asks for one, and `stop()` still
-  removes it.
+  refuses the configured port because it must equal the local port (error
+  724), or as not authorized (error 606), UPnP tries the local port.
+- If the gateway only grants permanent UPnP mappings, UPnP asks for one,
+  and `stop()` still removes it.
 
 ## Limits
 
@@ -79,6 +87,12 @@ To test it on your network: `cargo run --example map -- udp 51820`.
   Linux and macOS. Other systems use only UPnP.
 - Behind a second NAT, the router's external address is private, and the
   port is not reachable from the internet.
+- A mapping may not stop the router from using the same external port for
+  other hosts' outgoing traffic. It can then send traffic for the mapping
+  to the wrong host. If several hosts use the same local port, ask for a
+  different external port on each, with `Config::external_port`.
+- A mapping may not change the port that this host's outgoing traffic
+  comes from. Other hosts can see a port that is not the mapped one.
 - UPnP uses a gateway only if its URLs are on the host that answered the
   SSDP search.
 

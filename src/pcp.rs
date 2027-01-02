@@ -45,7 +45,8 @@ pub(crate) struct Lease {
     pub(crate) epoch: Epoch,
 }
 
-/// Asks `server` for a mapping of `local_port`. Use the same `nonce` for
+/// Asks `server` for a mapping of `local_port`, and suggests
+/// `external_port`; 0 lets the server choose. Use the same `nonce` for
 /// every request: a server refuses a new nonce for a mapping it still has
 /// (RFC 6887, section 11.3), and with the same nonce, a request after a
 /// lost reply renews the mapping that the server made. `wait` is the time
@@ -55,13 +56,18 @@ pub(crate) async fn map(
     nonce: Nonce,
     protocol: Protocol,
     local_port: u16,
+    external_port: u16,
     lifetime: u32,
     wait: Duration,
 ) -> Result<Lease> {
     let socket = Socket::connect(server).await?;
-    let any = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+    // Any external address.
+    let suggested = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, external_port);
     let waits = waits(wait);
-    let granted = send(&socket, &nonce, protocol, local_port, any, lifetime, &waits).await?;
+    let granted = send(
+        &socket, &nonce, protocol, local_port, suggested, lifetime, &waits,
+    )
+    .await?;
     granted.lease(socket.local_ip(), server, nonce, protocol, local_port)
 }
 

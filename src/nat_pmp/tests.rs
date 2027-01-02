@@ -88,12 +88,12 @@ async fn server(lifetime: u32, external: Ipv4Addr) -> (SocketAddrV4, JoinHandle<
 async fn grants_that_are_not_mappings() {
     let ip = Ipv4Addr::new(203, 0, 113, 5);
     let (addr, _task) = server(3600, ip).await;
-    let lease = map(addr, Protocol::Udp, 51820, 3600).await.unwrap();
+    let lease = map(addr, Protocol::Udp, 51820, 51820, 3600).await.unwrap();
     assert_eq!(lease.external, SocketAddrV4::new(ip, 51820));
     // No lifetime, or no external address.
     for (lifetime, ip) in [(0, ip), (3600, Ipv4Addr::UNSPECIFIED)] {
         let (addr, _task) = server(lifetime, ip).await;
-        let got = map(addr, Protocol::Udp, 51820, 3600).await;
+        let got = map(addr, Protocol::Udp, 51820, 51820, 3600).await;
         assert!(matches!(got, Err(Failure::BadReply(_))), "{lifetime} {ip}");
     }
 }

@@ -188,6 +188,7 @@ impl Status {
 pub struct Config {
     protocol: Protocol,
     local_port: NonZeroU16,
+    external_port: Option<NonZeroU16>,
     lifetime: Duration,
     retry_interval: Duration,
     description: String,
@@ -216,6 +217,7 @@ impl Config {
         Self {
             protocol,
             local_port,
+            external_port: None,
             lifetime: Duration::from_secs(2 * 60 * 60),
             retry_interval: Duration::from_secs(60),
             description: "port-control-client".to_owned(),
@@ -223,6 +225,24 @@ impl Config {
             #[cfg(feature = "restart-announcements")]
             restart_announcements: false,
         }
+    }
+
+    /// The external port to ask the router for. The router may grant
+    /// another: see [`Mapping::external`]. By default, UPnP and NAT-PMP ask
+    /// for the local port, and PCP lets the router choose.
+    ///
+    /// If another host has the port, UPnP tries random ports. If the
+    /// gateway refuses the port because it must equal the local port, or as
+    /// not authorized, UPnP tries the local port.
+    ///
+    /// A renewal asks for the granted port. After a lost mapping, the task
+    /// asks for this port again, so if the router granted another, the
+    /// external port can change. To keep an external port after a restart of
+    /// the program, save the granted port, and ask for it here.
+    #[must_use]
+    pub fn external_port(mut self, port: NonZeroU16) -> Self {
+        self.external_port = Some(port);
+        self
     }
 
     /// The lifetime to ask the router for. The router may grant less. The
@@ -285,6 +305,12 @@ impl Config {
     pub fn restart_announcements(mut self, on: bool) -> Self {
         self.restart_announcements = on;
         self
+    }
+
+    /// The external port that UPnP and NAT-PMP ask for.
+    #[cfg(any(feature = "nat-pmp", feature = "upnp"))]
+    fn external_or_local_port(&self) -> u16 {
+        self.external_port.unwrap_or(self.local_port).get()
     }
 
     /// The lifetime in whole seconds, from 1 to `u32::MAX`. Zero would ask
